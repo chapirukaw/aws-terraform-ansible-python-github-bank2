@@ -1,0 +1,37 @@
+- name: Install DevOps tools on Ubuntu EC2
+  hosts: all
+  become: yes
+  gather_facts: false
+
+  tasks:
+    - name: Ensure apt cache is updated
+      apt:
+        update_cache: yes
+
+    - name: Install LibreOffice
+      apt:
+        name: libreoffice
+        state: present
+
+    - name: Install wget
+      apt:
+        name: wget
+        state: present
+
+    - name: Download Google Chrome
+      get_url:
+        url: https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+        dest: /tmp/chrome.deb
+
+    - name: Install Google Chrome
+      apt:
+        deb: /tmp/chrome.deb
+
+    - name: Install Visual Studio Code
+      snap:
+        name: code
+        classic: yes
+
+    - name: Power BI note
+      debug:
+        msg: "Power BI Desktop is Windows-only. Consider using Power BI Service or remote desktop."

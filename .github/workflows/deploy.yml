@@ -1,0 +1,148 @@
+name: DevOps Infrastructure Pipeline
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  bootstrap-aws-credentials:
+    name: Bootstrap AWS Credentials
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: ⬇️ Checkout repo
+        uses: actions/checkout@v3
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+
+      - name: 📦 Install Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pip
+          pip3 install boto3
+
+      - name: 🔐 Generate and inject AWS credentials
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.BOOTSTRAP_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BOOTSTRAP_AWS_SECRET_ACCESS_KEY }}
+        run: |
+          python3 python/generate_aws_creds.py
+
+  provision-infrastructure:
+    name: Terraform Provisioning
+    runs-on: ubuntu-latest
+    needs: bootstrap-aws-credentials
+
+    steps:
+      - name: ⬇️ Checkout repo
+        uses: actions/checkout@v3
+
+      - name: 🧰 Set up Terraform
+        uses: hashicorp/setup-terraform@v2
+
+      - name: 📦 Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pip unzip curl
+          pip3 install boto3 ansible
+
+      - name: 🧪 Run Python precheck
+        run: python3 python/precheck.py
+
+      - name: 🔐 Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: "us-east-1"
+
+      - name: 📁 Terraform Init
+        working-directory: terraform
+        run: terraform init
+
+      - name: 🚀 Terraform Apply
+        working-directory: terraform
+        run: terraform apply -auto-approve
+
+      - name: 📤 Upload Terraform artifacts
+        uses: actions/upload-artifact@v3
+        with:
+          name: terraform-artifacts
+          path: |
+            ansible/private_key_*.pem
+            ansible/public_ips.txt
+            terraform/.secret_bootstrapped
+
+  generate-inventory:
+    name: Generate Ansible Inventory
+    runs-on: ubuntu-latest
+    needs: provision-infrastructure
+
+    steps:
+      - name: ⬇️ Checkout repo
+        uses: actions/checkout@v3
+
+      - name: 📥 Download Terraform artifacts
+        uses: actions/download-artifact@v3
+        with:
+          name: terraform-artifacts
+
+      - name: 🐍 Install Python & Boto3
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pip
+          pip3 install boto3
+
+      - name: 🧭 Generate inventory
+        working-directory: ansible
+        run: python3 inventory.py
+
+      - name: 📤 Upload inventory
+        uses: actions/upload-artifact@v3
+        with:
+          name: ansible-inventory
+          path: ansible/inventory.json
+
+  configure-nodes:
+    name: Ansible Provisioning
+    runs-on: ubuntu-latest
+    needs: generate-inventory
+
+    steps:
+      - name: ⬇️ Checkout repo
+        uses: actions/checkout@v3
+
+      - name: 📥 Download inventory
+        uses: actions/download-artifact@v3
+        with:
+          name: ansible-inventory
+
+      - name: 🛠️ Install Ansible
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ansible
+
+      - name: 🧪 Run Ansible Playbook
+        working-directory: ansible
+        run: ansible-playbook -i inventory.json install-software.yml
+
+  cleanup:
+    name: Cleanup Sensitive Files
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [configure-nodes]
+
+    steps:
+      - name: ⬇️ Checkout repo
+        uses: actions/checkout@v3
+
+      - name: 🧹 Remove sensitive artifacts
+        run: |
+          rm -f ansible/private_key_*.pem
+          rm -f ansible/public_ips.txt
+          rm -f ansible/inventory.json
+          rm -f terraform/.secret_bootstrapped
